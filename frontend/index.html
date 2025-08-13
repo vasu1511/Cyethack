@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Host Monitoring</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            padding: 20px;
+            background: #f4f4f4;
+        }
+        h1 {
+            text-align: center;
+        }
+        .tabs {
+            display: flex;
+            margin-bottom: 10px;
+        }
+        .tab {
+            padding: 10px 20px;
+            cursor: pointer;
+            background: #ddd;
+            border: 1px solid #ccc;
+            border-bottom: none;
+            margin-right: 5px;
+        }
+        .tab.active {
+            background: white;
+            border-bottom: 1px solid white;
+            font-weight: bold;
+        }
+        .tab-content {
+            background: white;
+            padding: 20px;
+            border: 1px solid #ccc;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            border: 1px solid #ccc;
+            padding: 8px;
+            text-align: left;
+        }
+        th {
+            background: #eee;
+        }
+
+        /* === only for process tree === */
+        .arrow {
+            cursor: pointer;
+            user-select: none;
+            margin-right: 6px;
+            font-weight: bold;
+        }
+        .hidden {
+            display: none;
+        }
+        /* input section */
+        #inputSection {
+            text-align: center;
+            margin-bottom: 15px;
+        }
+        #hostnameInput {
+            padding: 5px;
+            font-size: 16px;
+        }
+        #fetchBtn {
+            padding: 6px 12px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+<div id="inputSection">
+    <label for="hostnameInput">Enter Hostname:</label>
+    <input type="text" id="hostnameInput" placeholder="Type hostname...">
+    <button id="fetchBtn">Fetch Data</button>
+</div>
+
+<h1>Host Monitoring - <span id="hostName"></span></h1>
+
+<div class="tabs">
+    <div class="tab active" data-tab="system">System Details</div>
+    <div class="tab" data-tab="processes">Processes Details</div>
+</div>
+
+<div class="tab-content" id="system" style="display: block;">
+    <table id="systemTable">
+        <tbody></tbody>
+    </table>
+</div>
+
+<div class="tab-content" id="processes" style="display: none;">
+    <table id="processTable">
+        <thead>
+            <tr>
+                <th>PPID</th>
+                <th>Name</th>
+                <th>CPU Usage (%)</th>
+                <th>Memory Usage (%)</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+</div>
+
+<script>
+    async function fetchData(hostname) {
+        const apiUrl = `http://127.0.0.1:8000/api/process-data/latest/?hostname=${hostname}`;
+        document.getElementById("hostName").innerText = hostname;
+
+        try {
+            const response = await fetch(apiUrl);
+            const data = await response.json();
+
+            // === System Details ===
+            const systemTableBody = document.querySelector("#systemTable tbody");
+            systemTableBody.innerHTML = "";
+            const sysDetails = data.system_info || {};
+            for (let key in sysDetails) {
+                let row = `<tr><th>${key.replace(/_/g, " ")}</th><td>${sysDetails[key]}</td></tr>`;
+                systemTableBody.innerHTML += row;
+            }
+
+            // === Processes table ===
+            renderProcessTable(data.processes || []);
+
+        } catch (err) {
+            console.error("Error fetching data:", err);
+            alert("Error fetching data. Check console.");
+        }
+    }
+
+    document.getElementById("fetchBtn").addEventListener("click", () => {
+        const hostname = document.getElementById("hostnameInput").value.trim();
+        if (!hostname) {
+            alert("Please enter a hostname");
+            return;
+        }
+        fetchData(hostname);
+    });
+
+    function renderProcessTable(processes) {
+        const tbody = document.querySelector("#processTable tbody");
+        tbody.innerHTML = "";
+
+        const pidToChildren = new Map();
+        const pidSet = new Set();
+        processes.forEach(p => {
+            pidSet.add(p.pid);
+            if (!pidToChildren.has(p.parent_pid)) pidToChildren.set(p.parent_pid, []);
+            pidToChildren.get(p.parent_pid).push(p);
+        });
+
+        const roots = processes.filter(p => p.parent_pid === 0 || !pidSet.has(p.parent_pid));
+
+        function appendRow(proc, level) {
+            const children = pidToChildren.get(proc.pid) || [];
+            const hasChildren = children.length > 0;
+
+            const tr = document.createElement("tr");
+            tr.dataset.pid = proc.pid;
+            tr.dataset.parent = proc.parent_pid;
+            if (level > 0) tr.classList.add("hidden");
+
+            tr.innerHTML = `
+                <td>${proc.parent_pid}</td>
+                <td style="padding-left:${level * 16}px">
+                    ${hasChildren ? `<span class="arrow">▶</span>` : ``}
+                    ${proc.name}
+                </td>
+                <td>${Number(proc.cpu_usage).toFixed(2)}</td>
+                <td>${Number(proc.memory_usage * 100).toFixed(2)}</td>
+            `;
+            tbody.appendChild(tr);
+
+            children.forEach(child => appendRow(child, level + 1));
+        }
+
+        roots.forEach(root => appendRow(root, 0));
+
+        tbody.onclick = (e) => {
+            const arrow = e.target.closest('.arrow');
+            if (!arrow) return;
+
+            const tr = arrow.closest('tr');
+            const pid = tr.dataset.pid;
+            const isOpen = arrow.textContent === '▼';
+            arrow.textContent = isOpen ? '▶' : '▼';
+            toggleChildren(pid, !isOpen);
+        };
+
+        function toggleChildren(parentPid, show) {
+            const rows = tbody.querySelectorAll(`tr[data-parent="${parentPid}"]`);
+            rows.forEach(row => {
+                if (show) {
+                    row.classList.remove('hidden');
+                } else {
+                    row.classList.add('hidden');
+                    const a = row.querySelector('.arrow');
+                    if (a) a.textContent = '▶';
+                    toggleChildren(row.dataset.pid, false);
+                }
+            });
+        }
+    }
+
+    // Tab switching
+    document.querySelectorAll(".tab").forEach(tab => {
+        tab.addEventListener("click", () => {
+            document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+            document.querySelectorAll(".tab-content").forEach(c => c.style.display = "none");
+
+            tab.classList.add("active");
+            document.getElementById(tab.dataset.tab).style.display = "block";
+        });
+    });
+</script>
+
+</body>
+</html>
